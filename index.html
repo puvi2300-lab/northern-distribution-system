@@ -124,7 +124,7 @@ function seed(){
 
 /* ===== STATE / HELPERS ===== */
 let S={products:[],orders:[],refs:[],offers:[]},user=null,ready=false,unsubs=[],seeded=false,loginErr="";
-let tab="order",cart={},freeCart={},newCat="Soda",draft={},modeS="free",modeB="free",modeO="free",recvQty={},recvQ="",scanMsg="",scanRest=[],osub="",slotPick={},discO="",retO="",lastFree="",shopAddr="",shopTel="",discS="",discB="",retS="",retB="",shopName="",msg="",lrole="admin",ocat="Soda",osz=250,brep="";
+let tab="order",cart={},freeCart={},newCat="Soda",draft={},ldDate=ymd(Date.now()),ldRep="",modeS="free",modeB="free",modeO="free",recvQty={},recvQ="",scanMsg="",scanRest=[],osub="",slotPick={},discO="",retO="",lastFree="",shopAddr="",shopTel="",discS="",discB="",retS="",retB="",shopName="",msg="",lrole="admin",ocat="Soda",osz=250,brep="";
 let db,auth,auth2,F;
 let paperInv="A5",paperRec="80";try{paperInv=localStorage.getItem("paperInv")||"A5";paperRec=localStorage.getItem("paperRec")||"80";}catch(e){}
 const $=s=>document.querySelector(s);
@@ -254,9 +254,9 @@ function billsHTML(){
   if(!L.length)return top+'<div class="card mute">No bills yet.</div>';
   return top+L.map(o=>`<div class="card bill ${o.status}">
     <div class="row"><b>Bill #${o.id}${o.cat?" ("+o.cat+")":""}</b><span class="badge ${o.status}">${o.status=="active"?"Active":"Cancelled"}</span></div>
-    <div class="mute">${new Date(o.time).toLocaleString()}, Rep: ${esc(o.rep)}, Shop: ${esc(o.shop)}</div>
+    <div class="mute">${new Date(o.time).toLocaleString()}, Rep: ${esc(o.rep)}, Shop: ${esc(o.shop)}${o.edited?", edited by admin":""}</div>
     <ul>${o.items.map(i=>`<li>${esc(i.name)} x ${i.qty} ${i.free?'<b style="color:var(--ok)">FREE</b>':"@ "+money(i.price)+" = "+money(i.qty*i.price)}</li>`).join("")}</ul>
-    <div class="row"><b>${money(o.total)}</b><span><button class="sm" data-act="print" data-v="${o.id}">Print invoice</button> <button class="sm" data-act="printr" data-v="${o.id}">Print receipt</button> <button class="sm" data-act="wa" data-v="${o.id}">WhatsApp</button> ${o.status=="active"?`<button class="sm" data-act="cancel" data-v="${o.id}">Cancel bill</button>`:""}</span></div>
+    <div class="row"><b>${money(o.total)}</b><span><button class="sm" data-act="print" data-v="${o.id}">Print invoice</button> <button class="sm" data-act="printr" data-v="${o.id}">Print receipt</button> ${user.role==="admin"&&o.status=="active"?`<button class="sm" data-act="edit" data-v="${o.id}">Edit</button> `:""}<button class="sm" data-act="wa" data-v="${o.id}">WhatsApp</button> ${o.status=="active"?`<button class="sm" data-act="cancel" data-v="${o.id}">Cancel bill</button>`:""}</span></div>
     ${(o.less||o.ret)?`<div class="mute">Gross ${money(o.gross)}, Discount ${money(o.less)}, Return ${money(o.ret)}</div>`:""}
     ${o.status=="cancelled"?`<div class="mute">Reason: ${esc(o.reason)}${o.note?" - "+esc(o.note):""}<br>Returned to stock: ${sum(o.items,i=>i.back||0)} pcs. Lost / damaged: ${money(o.lost)}</div>`:""}
   </div>`).join("");
@@ -268,6 +268,67 @@ function repsHTML(){
   ${S.refs.map(r=>`<div class="card row"><span><b>${esc(r.name)}</b><br><span class="mute">ID: ${esc(r.id)}${r.phone?", Tel: "+esc(r.phone):""}</span></span><button class="sm" data-act="repphone" data-v="${esc(r.uid)}">Phone</button> <button class="sm" data-act="delrep" data-v="${esc(r.uid)}">Remove</button></div>`).join("")||'<div class="card mute">No reps yet. Create one above.</div>'}`;
 }
 
+function ymd(t){const d=new Date(t);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function ldCompute(date,repId){
+  const O=S.orders.filter(o=>o.status==="active"&&ymd(o.time)===date&&(!repId||o.repId===repId)),m={};
+  O.forEach(o=>o.items.forEach(i=>{const k=m[i.pid]=m[i.pid]||{pid:i.pid,name:i.name,q:0,f:0};if(i.free)k.f+=i.qty;else k.q+=i.qty;}));
+  const rows=Object.values(m);
+  rows.forEach(r=>{const p=prodById(r.pid);r.group=p?groupName(p):"Other items";r.idx=p?S.products.indexOf(p):9999;});
+  rows.sort((a,b)=>a.idx-b.idx||a.name.localeCompare(b.name));
+  return {bills:O.length,rows,paid:sum(rows,r=>r.q),free:sum(rows,r=>r.f),total:sum(rows,r=>r.q+r.f)};
+}
+function ldGroups(rows){
+  const gs=[];
+  rows.forEach(r=>{let g=gs[gs.length-1];if(!g||g.g!==r.group){g={g:r.group,rows:[],q:0,f:0};gs.push(g);}g.rows.push(r);g.q+=r.q;g.f+=r.f;});
+  return gs;
+}
+function ldTableHTML(rec){
+  if(!rec.rows.length)return '<div class="mute">No bills for this date.</div>';
+  let h='<table style="min-width:0"><thead><tr><th>Item</th><th>Qty</th><th>Free</th><th>Total</th></tr></thead><tbody>';
+  ldGroups(rec.rows).forEach(g=>{
+    h+=`<tr class="grp"><td colspan="4">${esc(g.g)}</td></tr>`;
+    g.rows.forEach(r=>{h+=`<tr><td>${esc(r.name)}</td><td>${r.q}</td><td>${r.f}</td><td><b>${r.q+r.f}</b></td></tr>`;});
+    h+=`<tr><td><b>${esc(g.g)} total</b></td><td><b>${g.q}</b></td><td><b>${g.f}</b></td><td><b>${g.q+g.f}</b></td></tr>`;
+  });
+  return h+`<tr class="grp"><td><b>ALL ITEMS TOTAL</b></td><td>${rec.paid}</td><td>${rec.free}</td><td><b>${rec.total} pcs</b></td></tr></tbody></table>`;
+}
+function ldResHTML(res){return `<div class="row"><b>${res.bills} bill(s)</b><b>${res.total} pcs loaded</b></div>`+ldTableHTML(res);}
+function ldRepName(rid){return !rid||rid==="all"?"All reps":rid==="admin"?"Admin":((S.refs.find(r=>r.uid===rid)||{}).name||(user.role==="rep"?user.name:"Rep"));}
+function loadingHTML(){
+  const adm=user.role==="admin",rid=adm?ldRep:user.uid,res=ldCompute(ldDate,rid),saved=S.loadings||[];
+  return `<div class="card"><b>Loading summary</b><div class="mute">Pieces billed on the chosen date, item by item, with the total. Cancelled bills are not counted.</div>
+  <div class="two" style="margin-top:8px"><input type="date" data-f="lddate" value="${esc(ldDate)}">${adm?`<select data-f="ldrep"><option value="">All reps</option><option value="admin" ${ldRep==="admin"?"selected":""}>Admin bills</option>${S.refs.map(r=>`<option value="${esc(r.uid)}" ${ldRep==r.uid?"selected":""}>${esc(r.name)}</option>`).join("")}</select>`:"<span></span>"}</div></div>
+  <div class="card" id="ldres">${ldResHTML(res)}</div>
+  <div class="row" style="margin:8px 0"><button class="pri" data-act="ldsave">Save this loading</button><button data-act="ldprint">Print</button></div>
+  ${S.ldErr?note("Saved loadings could not be loaded ("+S.ldErr+"). Ask the admin to publish the latest Firestore rules.","err"):""}
+  <div class="mute" style="margin-top:12px"><b>Saved loadings</b></div>
+  ${saved.map(x=>`<div class="card row"><span><b>${esc(x.date)}</b>, ${esc(x.repName)}<br><span class="mute">${x.bills} bill(s), ${x.total} pcs</span></span><span><button class="sm" data-act="ldview" data-v="${x.id}">View</button> <button class="sm" data-act="ldpr" data-v="${x.id}">Print</button>${adm?` <button class="sm" data-act="lddel" data-v="${x.id}">Delete</button>`:""}</span></div>`).join("")||'<div class="card mute">No saved loadings yet.</div>'}`;
+}
+async function ldSave(){
+  const adm=user.role==="admin",rid=adm?ldRep:user.uid,res=ldCompute(ldDate,rid);
+  if(!res.rows.length){msg=note("There are no bills on this date to save.","err");render(true);return;}
+  try{
+    await db.collection("loadings").add({date:ldDate,repId:adm?(rid||"all"):user.uid,repName:ldRepName(rid),bills:res.bills,paid:res.paid,free:res.free,total:res.total,rows:res.rows.map(r=>({name:r.name,q:r.q,f:r.f,group:r.group})),savedAt:Date.now(),savedBy:adm?"Admin":user.name});
+    msg=note("Loading saved: "+res.total+" pcs on "+ldDate+".","ok");
+  }catch(e){msg=note("Could not save: "+e.message,"err");}
+  render(true);
+}
+function printDoc(html){
+  const P=paperInv==="A4"?{w:210,h:297,pad:12}:{w:148,h:210,pad:8},pa=$("#printArea");
+  pa.className="inv";pa.innerHTML=html;pa.setAttribute("style","padding:"+P.pad+"mm;");
+  const base=pa.getAttribute("style");
+  pa.setAttribute("style",base+"display:block;visibility:hidden;position:absolute;left:-99999px;top:0;width:"+P.w+"mm;");
+  const ph=pa.scrollHeight;pa.setAttribute("style",base);
+  const avail=P.h*96/25.4*0.97;if(ph>avail)pa.style.zoom=Math.max(0.45,avail/ph).toFixed(3);
+  $("#pageStyle").textContent="@page{size:"+P.w+"mm "+P.h+"mm;margin:0}";
+  setTimeout(()=>window.print(),80);
+}
+function ldPrint(rec){
+  if(!rec.rows.length){msg=note("Nothing to print for this date.","err");render(true);return;}
+  printDoc(`<h1>LOADING SUMMARY</h1><div class="c">RAJ BROTHERS MARKETING PVT (LTD)</div>
+  <div class="c"><b>Date:</b> ${esc(rec.date)} &nbsp;&nbsp; <b>Rep:</b> ${esc(rec.repName)} &nbsp;&nbsp; <b>Bills:</b> ${rec.bills}</div>${ldTableHTML(rec)}
+  <div style="display:flex;justify-content:space-between;margin-top:36px"><span style="border-top:1px solid #000;width:40%;text-align:center;padding-top:3px">Loaded by</span><span style="border-top:1px solid #000;width:40%;text-align:center;padding-top:3px">Checked by</span></div>`);
+}
 function recvRows(){
   const ql=recvQ.trim().toLowerCase();
   const list=S.products.filter(p=>!ql||p.name.toLowerCase().includes(ql)||groupName(p).toLowerCase().includes(ql));
@@ -462,12 +523,12 @@ function render(force){
   if(!force&&ae&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName)&&app.contains(ae))return;
   if(!user){app.innerHTML=loginHTML();return;}
   const adm=user.role==="admin";
-  const tabs=adm?[["order","New bill"],["stock",draftCount()?"Stock *":"Stock"],["recv","Receive stock"],["bills","Bills"],["reps","Reps"],["freeset","Free settings"],["offers","Offers"],["settings","Settings"]]:[["order","New bill"],["bills","My bills"],["settings","Settings"]];
+  const tabs=adm?[["order","New bill"],["stock",draftCount()?"Stock *":"Stock"],["recv","Receive stock"],["bills","Bills"],["loading","Loading"],["reps","Reps"],["freeset","Free settings"],["offers","Offers"],["settings","Settings"]]:[["order","New bill"],["bills","My bills"],["loading","Loading"],["settings","Settings"]];
   app.innerHTML=`<header><b>RAJ BROS MARKETING</b><span class="mute">${adm?"Admin":esc(user.name)}</span><button class="sm" data-act="logout">Log out</button></header>`
    +(adm?statsHTML():"")
    +`<nav>${tabs.map(([k,l])=>`<button class="${tab===k?"on":""}" data-act="tab" data-v="${k}">${l}</button>`).join("")}</nav>`
    +msg
-   +(tab=="stock"?stockHTML():tab=="bills"?billsHTML():tab=="reps"?repsHTML():tab=="offers"?offersHTML():tab=="recv"?recvHTML():tab=="freeset"?freeSetHTML():tab=="settings"?settingsHTML():orderHTML());
+   +(tab=="stock"?stockHTML():tab=="bills"?billsHTML():tab=="reps"?repsHTML():tab=="offers"?offersHTML():tab=="loading"?loadingHTML():tab=="recv"?recvHTML():tab=="freeset"?freeSetHTML():tab=="settings"?settingsHTML():orderHTML());
   updateTot();
 }
 
@@ -485,6 +546,7 @@ function startListening(){
   },listenErr));
   unsubs.push(db.collection("offers").onSnapshot(s=>{S.offers=s.docs.map(d=>({id:d.id,...d.data()}));render();},listenErr));
   unsubs.push(db.doc("meta/settings").onSnapshot(d=>{S.std=d.exists?d.data():null;S.stdErr="";render();},e=>{S.stdErr=e.code||"error";render();}));
+  unsubs.push((user.role==="admin"?db.collection("loadings").orderBy("savedAt","desc").limit(100):db.collection("loadings").where("repId","==",user.uid).limit(50)).onSnapshot(s=>{S.loadings=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.savedAt-a.savedAt);S.ldErr="";render();},e=>{S.ldErr=e.code||"error";render();}));
   const q=user.role==="admin"?db.collection("orders").orderBy("time","desc").limit(500):db.collection("orders").where("repId","==",user.uid).limit(200);
   unsubs.push(q.onSnapshot(s=>{S.orders=s.docs.map(d=>d.data()).sort((a,b)=>b.time-a.time);render();},listenErr));
   if(user.role==="admin")unsubs.push(db.doc("meta/admin").onSnapshot(d=>{S.adminPhone=d.exists?(d.data().phone||""):"";render();},()=>{}));
@@ -554,6 +616,7 @@ async function submitOrder(){
 
 function openCancel(id){
   const o=S.orders.find(x=>x.id===id);if(!o)return;
+  $("#dlg").style.width="min(440px,94vw)";$("#dlg").style.maxHeight="";
   $("#dlg").innerHTML=`<h3 style="margin-top:0">Cancel bill #${o.id}</h3>
   <label>Reason</label><select id="cr">${REASONS.map(r=>`<option>${r}</option>`).join("")}</select>
   <label>Note (optional)</label><input id="cn">
@@ -561,6 +624,74 @@ function openCancel(id){
   ${o.items.map((it,i)=>`<div class="row" style="margin:4px 0"><span>${esc(it.name)}${it.free?" (FREE)":""} (billed ${it.qty})</span><input type="number" min="0" max="${it.qty}" value="${it.qty}" data-back="${i}" style="width:80px"></div>`).join("")}
   <div class="row" style="margin-top:12px"><button data-act="close">Keep bill</button><button class="pri" data-act="docancel" data-v="${o.id}">Cancel bill</button></div>`;
   $("#dlg").showModal();
+}
+
+let ed=null;
+function edCat(){return ed.cat;}
+function edOpts(sel){return S.products.filter(p=>p.id===sel||!ed.cat||cOf(p)===ed.cat).map(p=>`<option value="${p.id}" ${p.id===sel?"selected":""}>${esc(p.name)}</option>`).join("");}
+function edTotals(){
+  const gross=sum(ed.lines.filter(l=>!l.free&&l.qty>0),l=>l.qty*(+l.price||0));
+  const dp=Math.min(100,Math.max(0,+ed.disc||0)),less=Math.round(gross*dp)/100,ret=Math.max(0,+ed.ret||0);
+  return {gross,dp,less,ret,total:Math.max(0,Math.round((gross-less-ret)*100)/100)};
+}
+function edTotHTML(){const T=edTotals();return `<div class="row"><span>Gross</span><span>${money(T.gross)}</span></div><div class="row"><span>Discount ${T.dp}%</span><span>- ${money(T.less)}</span></div><div class="row"><span>Return</span><span>- ${money(T.ret)}</span></div><div class="row"><b>Total</b><b>${money(T.total)}</b></div>`;}
+function editHTML(){
+  const reps=[{id:"admin",name:"Admin"}].concat(S.refs.map(r=>({id:r.uid,name:r.name})));
+  return `<h3 style="margin-top:0">Edit bill #${ed.id}</h3>
+  <div style="display:grid;gap:8px"><input data-e="shop" placeholder="Shop name" value="${esc(ed.shop)}"><input data-e="addr" placeholder="Shop address" value="${esc(ed.addr)}"><input data-e="tel" type="tel" placeholder="Shop phone" value="${esc(ed.tel)}">
+  <label class="mute">Sales person</label><select data-e="rep">${reps.map(r=>`<option value="${esc(r.id)}" ${r.id===ed.repId?"selected":""}>${esc(r.name)}</option>`).join("")}</select></div>
+  <div class="mute" style="margin-top:10px"><b>Items</b> (tick Free for free items)</div>
+  ${ed.lines.map((l,i)=>`<div class="card" style="padding:8px;margin:6px 0"><select data-e="pid" data-i="${i}">${edOpts(l.pid)}</select>
+    <div class="two" style="margin-top:6px"><input type="number" inputmode="numeric" min="0" data-e="qty" data-i="${i}" value="${l.qty}" placeholder="Qty"><input type="number" inputmode="decimal" min="0" step="0.01" data-e="price" data-i="${i}" value="${l.free?0:l.price}" placeholder="Price" ${l.free?"disabled":""}></div>
+    <div class="row" style="margin-top:6px"><label class="row" style="justify-content:flex-start"><input type="checkbox" data-e="free" data-i="${i}" ${l.free?"checked":""} style="width:22px;height:22px"> Free item</label><button class="sm" data-act="edrm" data-v="${i}">Remove</button></div></div>`).join("")}
+  <div class="row" style="margin:6px 0"><select id="edadd" style="flex:1">${edOpts("")}</select><button data-act="edadd">Add line</button></div>
+  <div class="two"><input data-e="disc" type="number" inputmode="decimal" min="0" max="100" step="0.01" placeholder="Discount %" value="${esc(ed.disc)}"><input data-e="ret" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Return amount (Rs)" value="${esc(ed.ret)}"></div>
+  <div class="mute" style="margin:6px 0">As admin you can give free items and a discount together. Stock is adjusted automatically for any change in quantity.</div>
+  <div id="edtot" style="margin:6px 0">${edTotHTML()}</div>
+  <div class="row" style="margin-top:12px"><button data-act="close">Close</button><button class="pri" data-act="edsave">Save bill</button></div>`;
+}
+function openEdit(id){
+  const o=S.orders.find(x=>x.id===id);if(!o||o.status!=="active")return;
+  ed={id,cat:o.cat||"",shop:o.shop||"",addr:o.addr||"",tel:o.tel||"",disc:String(o.discPct||0),ret:String(o.ret||0),repId:o.repId||"admin",
+    lines:o.items.map(i=>({pid:i.pid,qty:i.qty,price:i.price,free:!!i.free,name:i.name}))};
+  const d=$("#dlg");d.style.width="min(560px,96vw)";d.style.maxHeight="92vh";d.style.overflow="auto";d.innerHTML=editHTML();d.showModal();
+}
+function edInput(t){
+  const k=t.dataset.e,i=+t.dataset.i;
+  if(k==="shop"||k==="addr"||k==="tel"||k==="disc"||k==="ret"){ed[k]=t.value;const x=$("#edtot");if(x)x.innerHTML=edTotHTML();}
+  else if(k==="rep"){ed.repId=t.value;}
+  else if(k==="qty"){ed.lines[i].qty=Math.max(0,Math.floor(+t.value||0));const x=$("#edtot");if(x)x.innerHTML=edTotHTML();}
+  else if(k==="price"){ed.lines[i].price=Math.max(0,+t.value||0);const x=$("#edtot");if(x)x.innerHTML=edTotHTML();}
+  else if(k==="pid"){const p=prodById(t.value);ed.lines[i].pid=t.value;ed.lines[i].name=p?p.name:"";if(!ed.lines[i].free&&p)ed.lines[i].price=bpOf(p);$("#dlg").innerHTML=editHTML();}
+  else if(k==="free"){const l=ed.lines[i];l.free=t.checked;if(l.free)l.price=0;else{const p=prodById(l.pid);l.price=p?bpOf(p):0;}$("#dlg").innerHTML=editHTML();}
+}
+async function saveEdit(){
+  const lines=ed.lines.filter(l=>l.qty>0&&prodById(l.pid));
+  if(!ed.shop.trim()){alert("Enter the shop name.");return;}
+  if(!lines.length){alert("The bill needs at least one item.");return;}
+  const items=lines.map(l=>{const p=prodById(l.pid),it={pid:l.pid,name:p.name,qty:l.qty,price:l.free?0:(+l.price||0),cat:cOf(p)};if(l.free)it.free=true;return it;});
+  const rep=ed.repId==="admin"?{id:"admin",name:"Admin",tel:S.adminPhone||""}:(()=>{const r0=S.refs.find(x=>x.uid===ed.repId);return r0?{id:r0.uid,name:r0.name,tel:r0.phone||""}:null;})();
+  const T=edTotals(),id=ed.id;
+  try{
+    await db.runTransaction(async t=>{
+      const oref=db.doc("orders/"+id),os=await t.get(oref);
+      if(!os.exists||os.data().status!=="active")throw new Error("This bill is no longer active.");
+      const o=os.data(),delta={};
+      o.items.forEach(i=>{delta[i.pid]=(delta[i.pid]||0)-i.qty;});
+      items.forEach(i=>{delta[i.pid]=(delta[i.pid]||0)+i.qty;});
+      const ids=Object.keys(delta).filter(k=>delta[k]!==0);
+      const snaps=await Promise.all(ids.map(k=>t.get(db.doc("products/"+k))));
+      const bad=[];
+      ids.forEach((k,j)=>{const p=snaps[j].exists?snaps[j].data():null;if(delta[k]>0&&(!p||p.stock<delta[k]))bad.push((p?p.name:k)+": only "+(p?p.stock:0)+" in stock, needs "+delta[k]+" more");});
+      if(bad.length)throw new Error("Not enough stock. "+bad.join(" | "));
+      ids.forEach((k,j)=>{if(snaps[j].exists)t.update(snaps[j].ref,{stock:snaps[j].data().stock-delta[k]});});
+      const upd={shop:ed.shop.trim(),addr:ed.addr.trim(),tel:ed.tel.trim(),items,gross:T.gross,discPct:T.dp,less:T.less,ret:T.ret,total:T.total,edited:true,editedAt:Date.now()};
+      if(rep){upd.rep=rep.name;upd.repId=rep.id;upd.repTel=rep.tel||"";}
+      t.update(oref,upd);
+    });
+    msg=note("Bill #"+id+" updated. Stock adjusted.","ok");$("#dlg").close();
+  }catch(e){alert("Could not save: "+e.message);return;}
+  render(true);
 }
 
 async function doCancel(id){
@@ -747,8 +878,8 @@ document.addEventListener("click",e=>{
   const a=b.dataset.act,v=b.dataset.v;
   if(a=="role"){lrole=v;loginErr="";render(true);}
   else if(a=="login")login();
-  else if(a=="tab"){tab=v;msg="";render(true);}
-  else if(a=="logout"){msg="";cart={};freeCart={};auth.signOut();}
+  else if(a=="tab"){if(tab=="stock"&&v!="stock"&&draftCount()&&!confirm("You have stock changes that are NOT saved yet. Leave this tab without saving? (Press Cancel, then press Save changes at the bottom.)"))return;tab=v;msg="";render(true);}
+  else if(a=="logout"){if((draftCount()||Object.values(recvQty).some(x=>x>0))&&!confirm("You have unsaved stock changes. Log out without saving?"))return;draft={};recvQty={};msg="";cart={};freeCart={};auth.signOut();}
   else if(a=="submit")submitOrder();
   else if(a=="cancel")openCancel(+v);
   else if(a=="docancel")doCancel(+v);
@@ -757,6 +888,14 @@ document.addEventListener("click",e=>{
   else if(a=="delrep"){if(confirm("Remove this rep? They will not be able to log in."))db.doc("refs/"+v).delete().catch(x=>{msg=note(x.message,"err");render(true);});}
   else if(a=="chpass")changePass();
   else if(a=="addoffer")addOffer();
+  else if(a=="ldsave")ldSave();
+  else if(a=="ldprint"){const rid=user.role==="admin"?ldRep:user.uid;ldPrint({date:ldDate,repName:ldRepName(rid),...ldCompute(ldDate,rid)});}
+  else if(a=="ldview"||a=="ldpr"){const x=(S.loadings||[]).find(z=>z.id===v);if(x){if(a=="ldpr")ldPrint(x);else{const d=$("#dlg");d.style.width="min(560px,96vw)";d.style.maxHeight="92vh";d.style.overflow="auto";d.innerHTML=`<h3 style="margin-top:0">Loading ${esc(x.date)}</h3><div class="mute">${esc(x.repName)}, ${x.bills} bill(s)</div>${ldTableHTML(x)}<div class="row" style="margin-top:12px"><button data-act="close">Close</button><button data-act="ldpr" data-v="${x.id}">Print</button></div>`;d.showModal();}}}
+  else if(a=="lddel"){if(confirm("Delete this saved loading?"))db.doc("loadings/"+v).delete().catch(x=>{msg=note(x.message,"err");render(true);});}
+  else if(a=="edit")openEdit(+v);
+  else if(a=="edsave")saveEdit();
+  else if(a=="edrm"){ed.lines.splice(+v,1);$("#dlg").innerHTML=editHTML();}
+  else if(a=="edadd"){const pid=$("#edadd").value,p=prodById(pid);if(p){ed.lines.push({pid,qty:1,price:bpOf(p),free:false,name:p.name});$("#dlg").innerHTML=editHTML();}}
   else if(a=="mode"){const [c,m]=v.split(":"),y=scrollY;if(c==="S"){modeS=m;if(m==="free")discS="";}else if(c==="B"){modeB=m;if(m==="free")discB="";}else{modeO=m;if(m==="free")discO="";}render(true);scrollTo(0,y);}
   else if(a=="scanbtn"){const f=$("#invf");if(f)f.click();}
   else if(a=="applyrecv")applyRecv();
@@ -808,9 +947,11 @@ document.addEventListener("change",e=>{
 
 document.addEventListener("input",e=>{
   const t=e.target,f=t.dataset.f;
+  if(t.dataset.e){edInput(t);return;}
   if(f=="shop")shopName=t.value;
   if(f=="brep")brep=t.value;
   if(f=="fsel")lastFree=t.value;
+  if(f=="lddate"||f=="ldrep"){if(f=="lddate"){if(t.value)ldDate=t.value;}else ldRep=t.value;const rid=user.role==="admin"?ldRep:user.uid,el=$("#ldres");if(el)el.innerHTML=ldResHTML(ldCompute(ldDate,rid));}
   if(f=="pinv"){paperInv=t.value;try{localStorage.setItem("paperInv",t.value);}catch(x){}}
   if(f=="prec"){paperRec=t.value;try{localStorage.setItem("paperRec",t.value);}catch(x){}}
   if(f=="rq"){recvQty[t.dataset.id]=Math.max(0,Math.floor(+t.value||0));const rt=$("#rtot");if(rt)rt.innerHTML=recvTotHTML();}
@@ -826,6 +967,8 @@ document.addEventListener("input",e=>{
     const sm=$("#sum");if(sm)sm.innerHTML=sumHTML();const sb=$("#stdbox");if(sb)sb.innerHTML=stdBoxHTML();
   }
 });
+
+window.addEventListener("beforeunload",e=>{if(draftCount()||Object.values(recvQty).some(x=>x>0)){e.preventDefault();e.returnValue="";}});
 
 /* ===== START ===== */
 if(FIREBASE_CONFIG){
